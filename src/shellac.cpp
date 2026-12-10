@@ -1,0 +1,354 @@
+// shellac.cpp — SHELLAC: Songs, History, Equaliser, Library, Lists, Albums, Cues. A music player. The
+// A program of its own (it began inside the ReviSH desktop shell and still wears that shell's look when it runs in
+// one): a library by genre, artist and album read from the tags,
+// playlists and automatic playlists, ratings and play counts, a queue, and a ten-band equaliser with profiles
+// (core.hpp), played by libmpv and reachable from the desktop's media keys (play.hpp), in a window with a
+// normal application menu and the shell's look (ui.hpp).
+//
+//   shellac [FILE...]                        the window; files given are played
+//   shellac --shot FILE.png [DIR...]         the window drawn into a picture (for a look, and the tests), then gone
+//   shellac --shot-now FILE.png [DIR...]     the same, with "now playing" over the whole window
+//   shellac --play-check FILE [PROFILE]      plays a moment and says what happened, as JSON (for the tests)
+//   shellac --gapless-check FILE FILE        plays the first to its end and says how the second began
+//   shellac --seek-check FILE                skips and clicks through a song and says where it was each time
+//   shellac --station list | add NAME URL | remove URL
+//   shellac --feed-parse FILE.xml URL        what a podcast feed holds (no network: the file is read)
+//   shellac --retag FILE KEY=VALUE...        writes tags (title, artist, album_artist, album, genre, track, disc, date)
+// A second start hands its files to the one that runs (over MPRIS) and ends.
+//
+//   shellac --scan DIR...                    read the library; prints how much there is
+//   shellac --tracks DIR...                  every track as JSON
+//   shellac --eq list | af NAME | use NAME | save NAME G31 G62 G125 G250 G500 G1k G2k G4k G8k G16k | forget NAME
+//   shellac --rate FILE 0..5 | --played FILE | --stats FILE
+//   shellac --playlist list | show NAME | add NAME FILE... | remove NAME
+//   shellac --auto list | show NAME DIR...
+//   shellac --debug-theme [mix A B,T | rgba C ALPHA] | --debug-tags FILE...      (for the tests)
+#include "theme.hpp"
+#include "ui.hpp"
+
+#include <QDBusConnectionInterface>
+
+extern "C" {
+#include <libavutil/log.h>
+}
+
+#include <cstdio>
+
+static void put(const QJsonDocument& d) { printf("%s\n", d.toJson(QJsonDocument::Indented).constData()); }
+static void put(const QJsonObject& o) { put(QJsonDocument(o)); }
+static void put(const QJsonArray& a) { put(QJsonDocument(a)); }
+static int fail(const QString& why) { fprintf(stderr, "shellac: %s\n", qPrintable(why)); return 1; }
+static QJsonObject shown(const music::Track& t) { QJsonObject o = t.json(); o.remove("m"); return o; }
+
+static int usage() {
+    fprintf(stderr, "usage: shellac --scan DIR... | --tracks DIR... | --eq list|af NAME|use NAME|save NAME G×10|forget NAME\n"
+                    "       | --rate FILE N | --played FILE | --stats FILE | --playlist list|show NAME|add NAME FILE...|remove NAME\n"
+                    "       | --auto list|show NAME DIR...\n");
+    return 2;
+}
+
+// the window (or its picture, or a moment of playing): everything that needs the toolkit
+static int gui(int argc, char** argv, QStringList args) {
+    QApplication app(argc, argv);
+    app.setApplicationName("shellac");
+    app.setWindowIcon(QIcon::fromTheme("shellac"));
+    app.setDesktopFileName("shellac");
+    const QString mode = !args.isEmpty() && args[0].startsWith("--") ? args.takeFirst() : QString();
+    if (mode.isEmpty()) {                                           // one SHELLAC: a second start hands over its files and ends
+        QDBusConnection bus = QDBusConnection::sessionBus();
+        if (bus.isConnected() && bus.interface() && bus.interface()->isServiceRegistered("org.mpris.MediaPlayer2.shellac")) {
+            for (const QString& a : args)
+                bus.call(QDBusMessage::createMethodCall("org.mpris.MediaPlayer2.shellac", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "OpenUri")
+                         << QUrl::fromLocalFile(QFileInfo(a).absoluteFilePath()).toString());
+            bus.call(QDBusMessage::createMethodCall("org.mpris.MediaPlayer2.shellac", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Raise"));
+            return 0;
+        }
+    }
+    music::Engine engine;
+    if (!engine.start()) return fail(engine.error);
+    if (mode == "--play-check") {                                   // a moment of real playing, into whatever SHELLAC_AO says
+        if (args.isEmpty()) return usage();
+        const QString file = QFileInfo(args[0]).absoluteFilePath();
+        if (args.size() > 1) engine.useProfile(args[1]);
+        engine.library = {music::readTags(file)};
+        engine.play({file}, 0);
+        double peak = 0;
+        QTimer watch;
+        QObject::connect(&watch, &QTimer::timeout, &app, [&] { peak = std::max({peak, engine.level[0], engine.level[1]}); });
+        watch.start(30);
+        QTimer::singleShot(1500, &app, [&] {
+            char* af = mpv_get_property_string(engine.mpv, "af");
+            put(QJsonObject{{"playing", engine.playing()}, {"position", engine.position}, {"length", engine.length}, {"level", peak},
+                            {"plays", engine.stats.plays(file)}, {"af", QString::fromUtf8(af ? af : "")}, {"profile", engine.eq.current}});
+            mpv_free(af);
+            app.quit();
+        });
+        return app.exec();
+    }
+    if (mode == "--gapless-check") {                                // the second song begins as the first ends: mpv is never idle between
+        if (args.size() != 2) return usage();
+        QStringList files = {QFileInfo(args[0]).absoluteFilePath(), QFileInfo(args[1]).absoluteFilePath()};
+        engine.library = {music::readTags(files[0]), music::readTags(files[1])};
+        engine.sessionFile = music::stateDir() + "/check-session.json";
+        engine.play(files, 0);
+        bool wentIdle = false, started = false;
+        int changes = 0;
+        engine.trackChanged.push_back([&] { changes++; });
+        QTimer watch;
+        QObject::connect(&watch, &QTimer::timeout, &app, [&] {
+            if (!engine.idle) started = true;
+            if (started && engine.idle && engine.at == 0) wentIdle = true;
+            if (engine.at == 1 && engine.position > 0.3) {
+                engine.saveSession();
+                put(QJsonObject{{"second", engine.at == 1}, {"idleBetween", wentIdle}, {"firstCounted", engine.stats.plays(files[0])}, {"position", engine.position},
+                                {"changes", changes}, {"session", music::readObject(engine.sessionFile)}});
+                app.quit();
+            }
+        });
+        watch.start(20);
+        QTimer::singleShot(20000, &app, [&] { put(QJsonObject{{"second", false}, {"timeout", true}}); app.quit(); });
+        return app.exec();
+    }
+    if (mode == "--seek-check") {                                   // five seconds on, back, and a click on the bar: where the song is after each
+        if (args.isEmpty()) return usage();
+        const QString file = QFileInfo(args[0]).absoluteFilePath();
+        music::Window w(&engine);
+        w.open({file}, true);
+        QJsonObject got;
+        QTimer::singleShot(700, &app, [&] { w.skip(5); });
+        QTimer::singleShot(1500, &app, [&] { got["forward"] = engine.position; w.skip(-5); });
+        QTimer::singleShot(2300, &app, [&] { got["back"] = engine.position; w.skip(-5); w.skip(-5); });
+        QTimer::singleShot(3000, &app, [&] { got["start"] = engine.position; w.seek->jump(0.75); });
+        QTimer::singleShot(3800, &app, [&] { got["click"] = engine.position; w.skip(500); });
+        QTimer::singleShot(4500, &app, [&] { got["end"] = engine.position; got["length"] = engine.length; got["still"] = !engine.idle; put(got); app.quit(); });
+        return app.exec();
+    }
+    if (mode == "--shot" || mode == "--shot-now") {
+        if (args.isEmpty()) return usage();
+        const QString out = args.takeFirst();
+        music::Window w(&engine);
+        if (mode == "--shot-now") QTimer::singleShot(900, &app, [&] { w.showNow(true); });
+        if (!args.isEmpty()) { w.cfg["folders"] = QJsonArray::fromStringList(args); w.rescan(); }
+        w.show();
+        QTimer::singleShot(400, &app, [&] {
+            if (w.tracks->topLevelItemCount() > 1) w.playFrom(w.tracks->topLevelItem(1));
+        });
+        QTimer::singleShot(1600, &app, [&] { w.grab().save(out); app.quit(); });
+        return app.exec();
+    }
+    music::Mpris mpris(&engine);
+    music::Window w(&engine);
+    mpris.raise = [&w] { w.show(); w.raise(); w.activateWindow(); };
+    mpris.openUri = [&w](const QString& path) { w.open({path}, true); };
+    QObject::connect(&app, &QApplication::aboutToQuit, &app, [&] { w.saveCfg(); engine.saveSession(); });
+    mpris.start();                                                  // without a session bus the player still plays
+    w.show();
+    if (!args.isEmpty()) {
+        QStringList files;
+        for (const QString& a : args) files << QFileInfo(a).absoluteFilePath();
+        w.open(files, true);
+    }
+    return app.exec();
+}
+
+// SHELLAC kept its files under "revish-music" while it lived inside ReviSH: they move over once, whole, and only when
+// nothing is under the new name yet (nothing is ever merged or overwritten).
+static void migrate() {
+    using namespace music;
+    const std::pair<QString, QString> homes[] = {
+        {envDir("XDG_CACHE_HOME", QDir::homePath() + "/.cache"), "cache"}, {envDir("XDG_STATE_HOME", QDir::homePath() + "/.local/state"), "state"},
+        {envDir("XDG_DATA_HOME", QDir::homePath() + "/.local/share"), "data"}, {envDir("XDG_CONFIG_HOME", QDir::homePath() + "/.config"), "config"}};
+    for (auto& [base, kind] : homes) {
+        Q_UNUSED(kind);
+        QString was = base + "/revish-music", now = base + "/shellac";
+        if (QFileInfo(was).isDir() && !QFileInfo::exists(now)) QDir().rename(was, now);
+    }
+}
+
+int main(int argc, char** argv) {
+    migrate();
+    QStringList first;
+    for (int i = 1; i < argc; i++) first << QString::fromLocal8Bit(argv[i]);
+    av_log_set_level(AV_LOG_QUIET);
+    static const QStringList terminal = {"--scan", "--tracks", "--eq", "--rate", "--played", "--stats", "--playlist", "--auto", "--debug-theme", "--debug-tags", "--help",
+                                         "--station", "--feed-parse", "--retag"};
+    if (first.isEmpty() || !terminal.contains(first[0])) return gui(argc, argv, first);
+    QCoreApplication app(argc, argv);
+    QStringList args = app.arguments().mid(1);
+    const QString cmd = args.takeFirst();
+
+    if (cmd == "--debug-theme") {                                   // the apps' look (theme.hpp), for the tests
+        if (args.size() == 3 && args[0] == "mix") printf("%s\n", qPrintable(apptheme::mix(args[1], args[2].section(',', 0, 0), args[2].section(',', 1).toDouble())));
+        else if (args.size() == 3 && args[0] == "rgba") printf("%s\n", qPrintable(apptheme::rgba(args[1], args[2].toDouble())));
+        else printf("%s\n", QJsonDocument(apptheme::json(apptheme::load())).toJson(QJsonDocument::Compact).constData());
+        return 0;
+    }
+    if (cmd == "--debug-tags") {
+        std::vector<music::Track> ts;
+        for (const QString& f : args) ts.push_back(music::readTags(f));
+        music::groupCompilations(ts);
+        QJsonArray out;
+        for (auto& t : ts) out.append(shown(t));
+        put(out);
+        return 0;
+    }
+    if (cmd == "--scan" || cmd == "--tracks") {
+        if (args.isEmpty()) return usage();
+        auto lib = music::scan(args);
+        music::Stats stats;
+        stats.load();
+        bool fresh = false;
+        for (auto& t : lib) fresh |= stats.noteAdded(t);
+        if (fresh) stats.save();
+        if (cmd == "--tracks") {
+            QJsonArray out;
+            for (auto& t : lib) out.append(shown(t));
+            put(out);
+            return 0;
+        }
+        QSet<QString> artists, albums, genres;
+        double length = 0;
+        for (auto& t : lib) { artists.insert(t.artist); albums.insert(t.artist + "\n" + t.album); genres.insert(t.genre); length += t.length; }
+        put(QJsonObject{{"tracks", int(lib.size())}, {"artists", int(artists.size())}, {"albums", int(albums.size())}, {"genres", int(genres.size())}, {"seconds", std::floor(length)}});
+        return 0;
+    }
+    if (cmd == "--eq") {
+        if (args.isEmpty()) return usage();
+        music::Equaliser eq;
+        eq.load();
+        const QString what = args.takeFirst();
+        if (what == "list") {
+            QJsonArray out;
+            for (auto& p : eq.all()) {
+                QJsonArray g;
+                for (double v : p.gain) g.append(v);
+                out.append(QJsonObject{{"name", p.name}, {"gain", g}, {"builtin", music::Equaliser::isBuiltin(p.name)}, {"current", p.name.compare(eq.current, Qt::CaseInsensitive) == 0}});
+            }
+            put(out);
+            return 0;
+        }
+        if (args.isEmpty()) return usage();
+        const QString name = args.takeFirst();
+        music::Profile p;
+        if (what == "af") {
+            if (!eq.find(name, &p)) return fail("there is no profile called " + name);
+            printf("%s\n", qPrintable(music::filterChain(p)));
+            return 0;
+        }
+        if (what == "use") {
+            if (!eq.find(name, &p)) return fail("there is no profile called " + name);
+            eq.current = p.name;
+            return eq.save() ? 0 : fail("the equaliser could not be saved");
+        }
+        if (what == "save") {
+            if (args.size() != music::BANDS) return fail("a profile is ten gains, 31 Hz to 16 kHz");
+            double g[music::BANDS];
+            for (int i = 0; i < music::BANDS; i++) {
+                bool ok = false;
+                g[i] = args[i].toDouble(&ok);
+                if (!ok) return fail(args[i] + " is not a gain in dB");
+            }
+            if (!eq.store(name, g)) return fail(music::Equaliser::isBuiltin(name) ? name + " is a built-in profile: save yours under another name" : "that is no name for a profile");
+            return eq.save() ? 0 : fail("the equaliser could not be saved");
+        }
+        if (what == "forget") {
+            if (!eq.forget(name)) return fail(music::Equaliser::isBuiltin(name) ? "a built-in profile stays" : "there is no profile of yours called " + name);
+            return eq.save() ? 0 : fail("the equaliser could not be saved");
+        }
+        return usage();
+    }
+    if (cmd == "--rate" || cmd == "--played" || cmd == "--stats") {
+        if (args.isEmpty()) return usage();
+        music::Stats stats;
+        stats.load();
+        const QString path = QFileInfo(args[0]).absoluteFilePath();
+        if (cmd == "--rate") {
+            bool ok = false;
+            int n = args.value(1).toInt(&ok);
+            if (!ok || n < 0 || n > 5) return fail("a rating is 0 to 5");
+            stats.rate(path, n);
+        } else if (cmd == "--played") stats.played(path, QDateTime::currentSecsSinceEpoch());
+        if (cmd != "--stats" && !stats.save()) return fail("the ratings could not be saved");
+        put(QJsonObject{{"rating", stats.rating(path)}, {"plays", stats.plays(path)}, {"last", stats.last(path)}});
+        return 0;
+    }
+    if (cmd == "--playlist") {
+        if (args.isEmpty()) return usage();
+        const QString what = args.takeFirst();
+        if (what == "list") { put(QJsonArray::fromStringList(music::playlists())); return 0; }
+        if (args.isEmpty()) return usage();
+        const QString name = args.takeFirst();
+        if (what == "show") { put(QJsonArray::fromStringList(music::readPlaylist(name))); return 0; }
+        if (what == "add") {
+            QStringList have = music::readPlaylist(name);
+            for (const QString& f : args) have << QFileInfo(f).absoluteFilePath();
+            return music::writePlaylist(name, have) ? 0 : fail("that is no name for a playlist");
+        }
+        if (what == "remove") return music::removePlaylist(name) ? 0 : fail("there is no playlist called " + name);
+        return usage();
+    }
+    if (cmd == "--station") {
+        if (args.isEmpty()) return usage();
+        const QString what = args.takeFirst();
+        if (what == "list") {
+            QJsonArray out;
+            for (auto& st : music::stations()) out.append(QJsonObject{{"name", st.name}, {"url", st.url}});
+            put(out);
+            return 0;
+        }
+        if (what == "add" && args.size() == 2) return music::addStation(args[0], args[1]) ? 0 : fail("that is not the address of a stream");
+        if (what == "remove" && args.size() == 1) return music::removeStation(args[0]) ? 0 : fail("there is no such station");
+        return usage();
+    }
+    if (cmd == "--feed-parse") {
+        if (args.size() != 2) return usage();
+        QFile f(args[0]);
+        if (!f.open(QIODevice::ReadOnly)) return fail("that file cannot be read");
+        music::Feed feed = music::parseFeed(f.readAll(), args[1]);
+        QJsonArray eps;
+        for (auto& e : feed.episodes) eps.append(QJsonObject{{"title", e.title}, {"url", e.url}, {"date", e.date}, {"length", e.length}});
+        put(QJsonObject{{"title", feed.title}, {"url", feed.url}, {"episodes", eps}});
+        return 0;
+    }
+    if (cmd == "--retag") {
+        if (args.size() < 2) return usage();
+        QMap<QString, QString> tags;
+        for (int i = 1; i < args.size(); i++) {
+            int eq = args[i].indexOf('=');
+            if (eq <= 0) return fail(args[i] + " is not KEY=VALUE");
+            tags[args[i].left(eq)] = args[i].mid(eq + 1);
+        }
+        QString why = music::retag(QFileInfo(args[0]).absoluteFilePath(), tags);
+        return why.isEmpty() ? 0 : fail(why);
+    }
+    if (cmd == "--auto") {
+        if (args.isEmpty()) return usage();
+        const QString what = args.takeFirst();
+        auto list = music::autos();
+        if (what == "list") {
+            QJsonArray out;
+            for (auto& a : list) out.append(music::autoJson(a));
+            put(out);
+            return 0;
+        }
+        if (what == "show" && args.size() >= 2) {
+            const QString name = args.takeFirst();
+            for (auto& a : list) {
+                if (a.name.compare(name, Qt::CaseInsensitive) != 0) continue;
+                music::Stats stats;
+                stats.load();
+                auto lib = music::scan(args);
+                bool fresh = false;
+                for (auto& t : lib) fresh |= stats.noteAdded(t);
+                if (fresh) stats.save();
+                QJsonArray out;
+                for (auto& t : music::autoTracks(lib, stats, a, QDateTime::currentSecsSinceEpoch())) out.append(shown(t));
+                put(out);
+                return 0;
+            }
+            return fail("there is no automatic playlist called " + name);
+        }
+        return usage();
+    }
+    return usage();
+}
