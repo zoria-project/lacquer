@@ -43,11 +43,12 @@ inline QString envDir(const char* var, const QString& fallback) { QString v = qE
 inline QString cacheDir() { return envDir("XDG_CACHE_HOME", QDir::homePath() + "/.cache") + "/shellac"; }
 inline QString stateDir() { return envDir("XDG_STATE_HOME", QDir::homePath() + "/.local/state") + "/shellac"; }
 inline QString dataDir() { return envDir("XDG_DATA_HOME", QDir::homePath() + "/.local/share") + "/shellac"; }
-// Settings are the user's, not a look's. A ReviSH session points XDG_CONFIG_HOME at a private folder it keeps the look's
-// files in and names the real one in REVISH_BASE_CONFIG_HOME: that one is SHELLAC's, so its stations, podcasts and
-// equaliser are the same under every look and outside the shell.
+// Settings are the user's, not a look's. A ZAIAC session points XDG_CONFIG_HOME at a private folder it keeps the look's
+// files in and names the real one in ZAIAC_BASE_CONFIG_HOME (REVISH_BASE_CONFIG_HOME before the shell's rename): that
+// one is SHELLAC's, so its stations, podcasts and equaliser are the same under every look and outside the shell.
 inline QString configHome() {
-    QString base = qEnvironmentVariable("REVISH_BASE_CONFIG_HOME");
+    QString base = qEnvironmentVariable("ZAIAC_BASE_CONFIG_HOME");
+    if (base.isEmpty()) base = qEnvironmentVariable("REVISH_BASE_CONFIG_HOME");
     return base.isEmpty() ? envDir("XDG_CONFIG_HOME", QDir::homePath() + "/.config") : base;
 }
 inline QString configDir() { return configHome() + "/shellac"; }
