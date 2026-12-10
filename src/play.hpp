@@ -57,7 +57,7 @@ inline QString coverFile(const QString& path) {
     if (QFileInfo::exists(none)) return QString();
     QDir().mkpath(dir);
     QImage img = coverOf(path);
-    if (img.isNull()) { QFile f(none); f.open(QIODevice::WriteOnly); return QString(); }
+    if (img.isNull()) { QFile f(none); (void)f.open(QIODevice::WriteOnly); return QString(); }       // remembered: not looked for again
     if (img.width() > 640 || img.height() > 640) img = img.scaled(640, 640, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     return img.convertToFormat(QImage::Format_RGB888).save(file, "JPEG", 90) ? file : QString();
 }
