@@ -103,6 +103,7 @@ public:
         opt("audio-client-name", "SHELLAC");
         opt("gapless-audio", "yes"), opt("prefetch-playlist", "yes");          // the next song is opened before this one ends
         QByteArray ao = qgetenv("SHELLAC_AO");               // the tests play into nothing
+        if (ao.isEmpty()) ao = qgetenv("ZORIA_MUSIC_AO");
         if (ao.isEmpty()) ao = qgetenv("ZAIAC_MUSIC_AO");
         if (ao.isEmpty()) ao = qgetenv("REVISH_MUSIC_AO");
         if (!ao.isEmpty()) opt("ao", ao);
