@@ -2,7 +2,7 @@
 // the music; it only moves by it, faster with what is loud and with every beat, and comes to rest when nothing plays.
 // Over it the song's title, the one before it falling apart into noise, and the one after it coming out of the noise
 // letter by letter, as far as this song has got. One look for every music; the colours are the cover's (tone.hpp).
-// The seven other pictures (viz.hpp) can stand in its place: the wheel, or a right click.
+// The seven other pictures (viz.hpp) can stand in its place: a right click.
 #pragma once
 
 #include "viz.hpp"
@@ -53,6 +53,7 @@ public:
         for (auto& p : points) p = {float(r->generateDouble() * width()), float(r->generateDouble() * height()), float(r->generateDouble())};
         for (int i = 0; i < 30; i++) move(0.8);                         // the field is there at once, not only after a second
     }
+    void wheelEvent(QWheelEvent* ev) override { ev->accept(); }         // the wheel is the queue's here: past its end it must not change the picture
     void recolour() { shade = QPixmap(); if (!trail.isNull()) update(); }
 
     void step() override {

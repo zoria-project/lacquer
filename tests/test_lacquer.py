@@ -392,6 +392,7 @@ class Playing(unittest.TestCase):
         self.assertEqual(got["earlier"], ["Song 3", "Song 2", "Song 4"])
         self.assertEqual(got["later"], ["Song 2", "Song 3", "Song 4"])
         self.assertEqual(got["taken"], ["Song 3", "Song 4"])
+        self.assertTrue(got["wheelKeepsPicture"])                                                 # the wheel scrolls the queue, it does not change the picture behind it
 
     def test_five_seconds_on_and_back_and_a_click_on_the_bar(self):
         long = Path(self.home.name) / "long.flac"

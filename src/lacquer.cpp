@@ -253,6 +253,12 @@ static int gui(int argc, char** argv, QStringList args) {
             key(w.upNext, Qt::Key_Delete);
             QCoreApplication::processEvents();
             out["taken"] = titles();
+            const int picture = w.stage->mode;
+            for (QWidget* on : {static_cast<QWidget*>(w.stage), w.upNext->viewport()}) {
+                QWheelEvent ev(QPointF(60, 60), on->mapToGlobal(QPointF(60, 60)), QPoint(), QPoint(0, -1200), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                QApplication::sendEvent(on, &ev);
+            }
+            out["wheelKeepsPicture"] = w.stage->mode == picture;
             QElapsedTimer t;
             QImage to(w.size(), QImage::Format_ARGB32_Premultiplied);
             t.start();
