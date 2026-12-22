@@ -513,6 +513,30 @@ class OnItsOwn(unittest.TestCase):
         self.assertEqual(len(json.loads((real / "lacquer/stations.json").read_text())), 2 + shipped)
         self.assertFalse((profile / "lacquer").exists())                             # nothing is written into the look's folder again
 
+    def test_what_it_remembers_is_one_set_inside_a_session_and_outside(self):
+        h = Path(self.home.name)
+        own, private = h / "realstate/lacquer", h / "realstate/zoria/native/lacquer"
+        own.mkdir(parents=True), private.mkdir(parents=True)
+        same = {"plays": 4, "last": 50, "added": 7}
+        (own / "stats.json").write_text(json.dumps({"/a": {"plays": 1, "last": 100, "added": 9, "rating": 2}, "/b": {"added": 5}, "/same": same}))
+        (private / "stats.json").write_text(json.dumps({"/a": {"plays": 3, "last": 200, "added": 3, "rating": 5}, "/b": {"added": 5}, "/c": {"plays": 2, "last": 60, "added": 1}, "/same": same}))
+        (own / "session.json").write_text(json.dumps({"queue": ["old"], "at": 0}))
+        os.utime(own / "session.json", (1000, 1000))
+        (private / "session.json").write_text(json.dumps({"queue": ["new"], "at": 0}))
+        (own / "after.json").write_text(json.dumps({"x": {"y": 1}}))
+        (private / "after.json").write_text(json.dumps({"x": {"y": 2, "z": 1}}))
+        before = {f.name: f.read_text() for f in private.iterdir()}
+        env = {**self.env, "XDG_STATE_HOME": str(private.parent), "ZORIA_BASE_STATE_HOME": str(h / "realstate")}
+        for _ in range(2):                                                                        # a second start adds nothing twice
+            subprocess.run([str(MUSIC), "--eq", "list"], env=env, capture_output=True, timeout=60)
+            got = json.loads((own / "stats.json").read_text())
+            self.assertEqual(got, {"/a": {"plays": 4, "last": 200, "added": 3, "rating": 5}, "/b": {"added": 5}, "/c": {"plays": 2, "last": 60, "added": 1}, "/same": same})
+            self.assertEqual(json.loads((own / "after.json").read_text()), {"x": {"y": 3, "z": 1}})
+            self.assertEqual(json.loads((own / "session.json").read_text())["queue"], ["new"])    # the queue that was left last
+            self.assertEqual(private.resolve(), own.resolve())                                    # an older one, started in the session, finds the same set
+            aside = [d for d in private.parent.iterdir() if d.name.startswith("lacquer.")]
+            self.assertEqual([{f.name: f.read_text() for f in d.iterdir()} for d in aside], [before])       # and what was there is kept as it was
+
     def test_it_has_a_look_of_its_own_and_takes_a_shells_when_there_is_one(self):
         from PIL import Image
         lib = Path(self.home.name) / "lib"

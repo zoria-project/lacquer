@@ -359,6 +359,14 @@ static void migrate() {
         for (const char* old : {"/shellac", "/revish-music"})
             if (QFileInfo(base + old).isDir() && !QFileInfo::exists(now)) QDir().rename(base + old, now);
     }
+    // what it remembers sat in a session's private folder as well, a second set beside the user's own: they become one.
+    // The private one is kept aside, and a link stands in its place, so that an older LACQUER finds the same set.
+    const QString own = envDir("XDG_STATE_HOME", QDir::homePath() + "/.local/state") + "/lacquer", all = stateDir();
+    if (const QFileInfo was(own); own != all && was.isDir() && !was.isSymLink() && was.canonicalFilePath() != QFileInfo(all).canonicalFilePath()) {
+        QString aside = own + ".before-one-set";
+        for (int i = 2; QFileInfo::exists(aside); i++) aside = own + QString(".before-one-set-%1").arg(i);
+        if (mergeState(own, all) && QDir().rename(own, aside)) QFile::link(all, own);
+    }
     // its settings also sat inside a ReviSH session's private folder (under either name): they come out to the user's own
     QString session = envDir("XDG_CONFIG_HOME", QDir::homePath() + "/.config");
     if (session != configHome() && !QFileInfo::exists(configDir())) {
