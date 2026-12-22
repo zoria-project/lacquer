@@ -207,6 +207,7 @@ public:
 
     void resizeEvent(QResizeEvent*) override { back = QPixmap(); if (!nodes.empty()) { lay(nodes[0].album); still = true; for (Node& n : nodes) n.from = n.at, n.fromSize = n.size, n.fromAlpha = n.alpha; } }
     void showEvent(QShowEvent*) override { wake(); }
+    void changeEvent(QEvent* ev) override { if (ev->type() == QEvent::FontChange) labels.clear(), looks.clear(), update(); QWidget::changeEvent(ev); }
     void hideEvent(QHideEvent*) override { tick.stop(); }
     void leaveEvent(QEvent*) override { hover = -1; setCursor(Qt::ArrowCursor); update(); }
     void mouseMoveEvent(QMouseEvent* ev) override {

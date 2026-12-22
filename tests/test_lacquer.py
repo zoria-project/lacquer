@@ -528,6 +528,20 @@ class OnItsOwn(unittest.TestCase):
         subprocess.run([str(MUSIC), "--shot-as", "songs", str(inside), str(lib)], env=self.env, capture_output=True, text=True, timeout=60)
         self.assertEqual(Image.open(inside).convert("RGB").getpixel((600, 420)), (0xfb, 0xf9, 0xf5))    # the shell's look, as written
 
+    def test_the_look_is_the_running_sessions_however_it_was_started(self):
+        state = Path(self.home.name) / ".local/state"
+        for where, accent, age in (("zoria", "#33ff33", 900), ("zoria/labwc/zoria", "#f08a24", 600), ("zoria/native/zoria", "#e8ecf0", 5)):
+            (state / where).mkdir(parents=True)
+            f = state / where / "app-theme.json"
+            f.write_text(json.dumps({"accent": accent}))
+            os.utime(f, (time.time() - age, time.time() - age))
+        bare = {k: v for k, v in self.env.items() if k != "XDG_STATE_HOME"}
+        def accent(**more):
+            return json.loads(subprocess.run([str(MUSIC), "--debug-theme"], env={**bare, **more}, capture_output=True, text=True, timeout=60).stdout)["accent"]
+        self.assertEqual(accent(), "#e8ecf0")                                                     # nothing said of a session: the look written last, not the oldest file
+        self.assertEqual(accent(ZORIA_PROFILE_STATE=str(state / "zoria/labwc")), "#f08a24")       # the session names its own
+        self.assertEqual(accent(XDG_STATE_HOME=str(state / "zoria/labwc")), "#f08a24")
+
     def test_it_carries_its_own_icon(self):
         got = subprocess.run([str(MUSIC), "--icon"], env=self.env, capture_output=True, text=True, timeout=60).stdout
         self.assertEqual(got, (ROOT / "packaging/lacquer.svg").read_text())          # the same picture the menu entry names

@@ -879,6 +879,7 @@ public:
         QString hover = rgba(T.fg, 0.07), sel = rgba(T.accent, T.dark ? 0.22 : 0.18);
         QString css = QString(R"(
 QMainWindow, QWidget { background: %1; color: %2; }
+QWidget { font-family: "@FONT@"; font-size: @SIZE@px; }
 QMenu::item:selected { background: %7; color: %2; }
 QMenu { background: %3; border: 1px solid %5; padding: 4px; }
 QMenu::item { padding: 5px 22px 5px 22px; border-radius: %9px; }
@@ -937,6 +938,8 @@ QToolButton#vizMode:checked { color: %6; }
 #webNote { color: %4; background: transparent; }
 #sources::item { padding: 6px 9px; }
 )").arg(std::max(9, T.fontSmall * T.uiScale / 100 - 1)).arg(T.fg).arg(std::min(T.radius, 6)).arg(T.fgDim, hover, T.accent).arg(T.fontLarge * T.uiScale / 100 + 2);
+        // the font in the sheet too: a widget the sheet reached before the application's font changed keeps the old one
+        css.replace("@FONT@", QString(T.font).remove('"').remove('\\')).replace("@SIZE@", QString::number(f.pixelSize()));
         qApp->setStyleSheet(css);
         paintSigns();
         paintModes();
